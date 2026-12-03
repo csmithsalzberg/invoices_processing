@@ -6,3 +6,4 @@ data/*.db
 runs/
 logs/
 .env
+uploads/

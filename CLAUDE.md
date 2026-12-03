@@ -1,0 +1,64 @@
+# CLAUDE.md
+
+Guidance for Claude Code (and humans) working in this repo.
+
+## What this is
+Multi-agent invoice-processing prototype for the Galatiq case (brief: `CASE_README.md`).
+Pipeline: **ingest → validate → approve → pay**, orchestrated with LangGraph, LLM = Claude
+(Anthropic SDK) with optional Grok, plus a fully offline deterministic mode.
+Evaluation criteria we optimise for: functionality, code quality, agentic sophistication,
+shipping mindset, presentation/business impact, above-and-beyond, UI/UX.
+
+## Commands
+```bash
+uv venv .venv -p 3.10 && uv pip install -p .venv -r requirements.txt   # setup
+.venv/bin/python main.py --invoice_path=data/invoices/invoice_1001.txt # one invoice (rich report)
+.venv/bin/python main.py --invoice_path=data/invoices --reset-db       # whole batch + KPIs
+.venv/bin/python main.py --review | --ledger                           # human queue / AP ledger
+.venv/bin/python main.py --approve ID --reviewer NAME --note "..."     # resolve escalation
+.venv/bin/python main.py ... --llm offline|claude|grok --json          # provider / JSON output
+.venv/bin/streamlit run app.py                                         # dashboard
+.venv/bin/python -m pytest -q                                          # tests (offline, ~7s)
+```
+LLM provider is auto-detected: `ANTHROPIC_API_KEY` → Claude (`claude-opus-5-5`, override with
+`CLAUDE_MODEL`), else `XAI_API_KEY` → Grok, else offline. Env overrides for paths:
+`INVOICE_DB_PATH`, `INVOICE_RUNS_DIR`, `INVOICE_LOG_PATH` (use a scratch DB when experimenting
+so you don't pollute `data/acme.db`).
+
+## Layout
+- `invoice_agent/graph.py` – LangGraph state machine + `process_invoice()` runner + persistence. Start here.
+- `invoice_agent/models.py` – Pydantic models; they double as LLM structured-output schemas (field descriptions are prompt text).
+- `invoice_agent/ingestion/` – `loaders.py` (file → `SourceDocument`), `parsers.py` (deterministic JSON/XML/CSV mapping + regex text parser), `extractor.py` (LLM extraction + `extraction_issues` self-check).
+- `invoice_agent/validation/` – `checks.py` (pure deterministic checks, each `(Invoice, ValidationContext) -> [Finding]`), `fraud.py` (LLM fraud screen + heuristic fallback).
+- `invoice_agent/approval/` – `policy.py` (routing + guardrails), `reviewer.py` (VP drafter with tools, auditor critic, heuristic fallbacks).
+- `invoice_agent/payment/payments.py` – `mock_payment` (from brief) + idempotent `execute_payment`.
+- `invoice_agent/llm/` – provider-neutral `LLMClient.structured(system, prompt, schema, tools)`; `claude.py`, `grok.py`.
+- `invoice_agent/review.py` – human-in-the-loop resolution. `cli.py` – rich CLI. `app.py` – Streamlit UI.
+- `invoice_agent/config.py` – settings + `ApprovalPolicy` (thresholds; `as_text()` is fed to the LLM so prose and code never disagree).
+- `tests/test_golden.py` – **acceptance spec**: expected status + finding codes for every sample file.
+
+## Design rules (keep these true)
+- **LLM reads and reasons; code checks facts and moves money.** Arithmetic, stock, duplicates, thresholds are deterministic. Never let an LLM output decide those.
+- **Guardrails only tighten.** `apply_guardrails` turns a disallowed APPROVE into NEEDS_HUMAN_REVIEW; ERROR findings route to `auto_reject` and never reach the LLM.
+- **Every LLM call has a deterministic fallback** (catch `LLMError`). Offline mode must keep passing the golden test.
+- **Severity semantics:** ERROR = cannot pay as-is (auto-reject); WARNING = approval agent must address it; INFO = audit note.
+- Item matching is exact on a normalised key (`item_key`) – **no fuzzy matching** (WidgetC ≈ WidgetA). Vendor matching *is* fuzzy (≥0.85) because vendor typos are common, and it emits an INFO finding.
+- Payments are idempotent on `vendor|invoice_number|revision`; the ledger row is claimed *before* calling the bank.
+- Stock is a static reference (approving an invoice does not decrement it) – decided with the user so batch order can't change outcomes.
+- A revision of an already paid/pending invoice → human review (user decision).
+
+## Adding things
+- **New validation check:** write `check_x(inv, ctx) -> list[Finding]` in `checks.py`, append to `CHECKS`, add a unit test in `tests/test_checks.py`; if it changes a sample's outcome update `EXPECTED` in `test_golden.py`.
+- **New agent/LLM step:** add a node in `build_graph`, emit events with `_ev(stage, event, **data)`, append LLM traces to `llm_calls`, give it a heuristic fallback, and test it with `FakeLLM` (`tests/conftest.py`) – script responses per schema; callables can invoke tools.
+- **New policy rule:** `ApprovalPolicy` (+ its `as_text`) and `policy.route`.
+- **New LLM provider:** implement `structured()` like `llm/claude.py`, register in `llm/__init__.py:build_llm`.
+
+## Claude API notes (anthropic SDK 2.16)
+- Uses `client.beta.messages.create` with `betas=["server-side-fallback-2026-07-01"]`, `fallbacks="default"` (refusal fallback), `output_config={"effort": ..., "format": {"type": "json_schema", "schema": anthropic.transform_schema(Model.model_json_schema())}}`, tools with `strict: True`.
+- Opus 5.5: thinking is always on (don't send `thinking: disabled`/`budget_tokens`), no forced `tool_choice`, no assistant prefill. Control depth with `effort` (extraction/fraud/critic `medium`, VP draft `high`).
+- Check `stop_reason` (`refusal`, `max_tokens`) before parsing; adapter raises `LLMError`.
+
+## Status / known gaps
+- The Claude path is covered by stubbed-SDK tests (`tests/test_claude_adapter.py`) and FakeLLM agent tests but has **not yet been run against the live API** (no key during development). First thing to do with a key: `python main.py --invoice_path=data/invoices --reset-db --llm claude` and compare with the golden expectations.
+- Grok adapter (OpenAI-compatible endpoint) is untested against the live xAI API.
+- Scanned PDFs with no text layer are sent to Claude as a native PDF document; offline mode can't read them.

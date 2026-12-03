@@ -291,7 +291,11 @@ def show_ledger(settings: Settings) -> int:
         t.add_row(str(r["id"]), r["invoice_number"] or "-", (r["vendor"] or "-")[:28], f"{r['total']:,.2f} {r['currency']}" if r["total"] is not None else "-", Text(r["status"], style=STATUS_STYLE.get(r["status"], "")), r["route"] or "-", Path(r["source_path"]).name, r["reviewer"] or "")
     console.print(t)
     pays = db.list_payments(settings.db_path)
-    console.print(f"{len(pays)} payment(s), ${sum(p['amount'] for p in pays if p['status'] == 'success'):,.2f} disbursed.")
+    by_cur: dict[str, float] = {}
+    for p in pays:
+        if p["status"] == "success":
+            by_cur[p["currency"]] = by_cur.get(p["currency"], 0) + p["amount"]
+    console.print(f"{len(pays)} payment(s) disbursed: " + (", ".join(f"{v:,.2f} {c}" for c, v in sorted(by_cur.items())) or "none"))
     return 0
 
 
