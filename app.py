@@ -21,6 +21,12 @@ from invoice_agent.logging_setup import configure_logging
 from invoice_agent.review import ReviewError, resolve_review
 
 SAMPLES = PROJECT_ROOT / "data" / "invoices"
+EXTRA = PROJECT_ROOT / "data" / "invoices_extra"
+SUITE_DIRS = {"Case samples (20)": SAMPLES, "Adversarial set (10)": EXTRA}
+
+
+def invoice_files(folder: Path) -> list[Path]:
+    return sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in {".txt", ".pdf", ".json", ".csv", ".xml", ".eml"})
 UPLOADS = PROJECT_ROOT / "uploads"
 SERIES = "#2a78d6"  # single-series chart colour
 STATUS = {  # status always shown as icon + label, never colour alone
@@ -60,8 +66,9 @@ with st.sidebar:
     reviewer = st.text_input("Your name (for approvals)", key="reviewer")
 
     st.divider()
-    if st.button("▶ Process all sample invoices", width="stretch"):
-        files = sorted(p for p in SAMPLES.iterdir() if p.name.startswith("invoice_"))
+    suite = st.selectbox("Batch", list(SUITE_DIRS))
+    if st.button("▶ Process batch", width="stretch"):
+        files = invoice_files(SUITE_DIRS[suite])
         graph = build_graph(settings, llm)
         bar = st.progress(0.0, text="Starting…")
         for i, f in enumerate(files, 1):
@@ -130,6 +137,21 @@ def show_result(r: dict) -> None:
                     st.caption(f"🔧 `{t['name']}({json.dumps(t['input'])})` → {t['output'][:200]}")
                 if c:
                     st.markdown(f"**Auditor:** {c['verdict']}" + "".join(f"\n- {i}" for i in c["issues"]))
+    pay = r.get("payment")
+    if pay:
+        st.subheader("Payment")
+        p1, p2, p3 = st.columns(3)
+        p1.metric("Remitted", f"{pay['amount']:,.2f} {pay['currency']}")
+        p2.metric("Value date", pay.get("scheduled_for") or "—")
+        p3.metric("Discount captured", f"{pay.get('discount_amount', 0):,.2f}")
+        st.caption(pay.get("schedule_reason", ""))
+    notice = r.get("vendor_notice")
+    if notice:
+        st.subheader("Draft email to vendor")
+        st.caption(f"Subject: **{notice['subject']}** · review and send")
+        st.code(notice["body"], language=None)
+    elif r["status"] == "REJECTED":
+        st.caption("No vendor email drafted: suspected fraud is escalated internally rather than answered, or there is no vendor to contact.")
     if r.get("guardrail_note"):
         st.warning(f"🛡️ {r['guardrail_note']}")
 
@@ -154,14 +176,15 @@ with tab_process:
     with c1:
         upload = st.file_uploader("Drop an invoice", type=["txt", "pdf", "json", "csv", "xml", "eml"])
     with c2:
-        sample = st.selectbox("…or pick a sample", [""] + sorted(p.name for p in SAMPLES.iterdir() if p.name.startswith("invoice_")))
+        options = {f"{d.name}/{p.name}": p for d in (SAMPLES, EXTRA) for p in invoice_files(d)}
+        sample = st.selectbox("…or pick a sample", [""] + list(options), help="invoices_extra/ holds adversarial cases: BEC bank change, prompt injection, split billing, renumbered duplicate, early-pay discount…")
     target = None
     if upload is not None:
         UPLOADS.mkdir(exist_ok=True)
         target = UPLOADS / Path(upload.name).name
         target.write_bytes(upload.getvalue())
     elif sample:
-        target = SAMPLES / sample
+        target = options[sample]
 
     if st.button("Process invoice", type="primary", disabled=target is None):
         with st.status(f"Processing {target.name}…", expanded=True) as status:
@@ -201,22 +224,26 @@ with tab_review:
 with tab_ledger:
     rows = db.list_invoices(settings.db_path)
     if not rows:
-        st.info("No invoices processed yet. Use **Process all sample invoices** in the sidebar to see the system at work.")
+        st.info("No invoices processed yet. Use **Process batch** in the sidebar to see the system at work.")
     else:
         results = [json.loads(r["result_json"]) for r in rows if r["result_json"]]
         n = len(rows)
         by = Counter(r["status"] for r in rows)
         usd = lambda status: sum(r["total_usd"] or 0 for r in rows if r["status"] == status)
-        dupes = sum(1 for res in results for f in res["findings"] if f["code"] == "duplicate_invoice")
+        dupes = sum(1 for res in results for f in res["findings"] if f["code"] in ("duplicate_invoice", "possible_duplicate"))
+        discounts = sum((res.get("payment") or {}).get("discount_amount", 0) for res in results)
+        notices = sum(1 for res in results if res.get("vendor_notice"))
         avg_ms = sum(res["duration_ms"] for res in results) / max(len(results), 1)
         auto = sum(1 for r in rows if r["reviewer"] is None and r["status"] in ("PAID", "REJECTED"))
 
-        k = st.columns(5)
+        k = st.columns(7)
         k[0].metric("Invoices processed", n)
         k[1].metric("Decided without a human", f"{auto / n:.0%}")
         k[2].metric("Paid", f"${usd('PAID'):,.0f}", f"{by['PAID']} invoices", delta_color="off")
         k[3].metric("Blocked from payment", f"${usd('REJECTED'):,.0f}", f"{by['REJECTED']} invoices", delta_color="off")
         k[4].metric("Double payments prevented", dupes)
+        k[5].metric("Early-pay discounts", f"${discounts:,.2f}")
+        k[6].metric("Vendor emails drafted", notices)
         st.caption(f"Average {avg_ms / 1000:.1f}s per invoice, end to end (manual baseline: ~5 days).")
 
         left, right = st.columns([2, 3])

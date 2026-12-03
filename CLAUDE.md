@@ -17,13 +17,16 @@ uv venv .venv -p 3.10 && uv pip install -p .venv -r requirements.txt   # setup
 .venv/bin/python main.py --review | --ledger                           # human queue / AP ledger
 .venv/bin/python main.py --approve ID --reviewer NAME --note "..."     # resolve escalation
 .venv/bin/python main.py ... --llm offline|claude|grok --json          # provider / JSON output
+.venv/bin/python main.py --watch DIR                                   # inbox mode
+.venv/bin/python main.py --eval [--llm claude] [--suite adversarial]   # grade vs expectations (temp ledger)
 .venv/bin/streamlit run app.py                                         # dashboard
-.venv/bin/python -m pytest -q                                          # tests (offline, ~7s)
+.venv/bin/python -m pytest -q                                          # tests (87, offline, ~10s)
 ```
 LLM provider is auto-detected: `ANTHROPIC_API_KEY` → Claude (`claude-opus-5-5`, override with
 `CLAUDE_MODEL`), else `XAI_API_KEY` → Grok, else offline. Env overrides for paths:
 `INVOICE_DB_PATH`, `INVOICE_RUNS_DIR`, `INVOICE_LOG_PATH` (use a scratch DB when experimenting
-so you don't pollute `data/acme.db`).
+so you don't pollute `data/acme.db`). `INVOICE_AS_OF=YYYY-MM-DD` pins "today" for payment
+scheduling (tests/eval pin 2026-12-03 via `expectations.EVAL_AS_OF`).
 
 ## Layout
 - `invoice_agent/graph.py` – LangGraph state machine + `process_invoice()` runner + persistence. Start here.
@@ -35,7 +38,10 @@ so you don't pollute `data/acme.db`).
 - `invoice_agent/llm/` – provider-neutral `LLMClient.structured(system, prompt, schema, tools)`; `claude.py`, `grok.py`.
 - `invoice_agent/review.py` – human-in-the-loop resolution. `cli.py` – rich CLI. `app.py` – Streamlit UI.
 - `invoice_agent/config.py` – settings + `ApprovalPolicy` (thresholds; `as_text()` is fed to the LLM so prose and code never disagree).
-- `tests/test_golden.py` – **acceptance spec**: expected status + finding codes for every sample file.
+- `invoice_agent/expectations.py` – **acceptance spec**: expected status + finding codes for every bundled file, per suite (`samples` = case data, `adversarial` = `data/invoices_extra/`). Used by `tests/test_golden.py` and `evaluate.py`.
+- `invoice_agent/notify.py` – vendor correction-email agent (LLM + template; suppressed for suspected fraud).
+- `invoice_agent/payment/terms.py` – payment terms parsing → payment plan (value date, early-pay discount).
+- `invoice_agent/evaluate.py` – eval harness over the suites in an isolated temp ledger.
 
 ## Design rules (keep these true)
 - **LLM reads and reasons; code checks facts and moves money.** Arithmetic, stock, duplicates, thresholds are deterministic. Never let an LLM output decide those.
@@ -46,9 +52,14 @@ so you don't pollute `data/acme.db`).
 - Payments are idempotent on `vendor|invoice_number|revision`; the ledger row is claimed *before* calling the bank.
 - Stock is a static reference (approving an invoice does not decrement it) – decided with the user so batch order can't change outcomes.
 - A revision of an already paid/pending invoice → human review (user decision).
+- Cross-invoice controls (`check_renumbered_duplicate`, `check_threshold_gaming`) read the whole ledger via `ValidationContext.ledger`; they only compare same-vendor invoices with a *different* number (same-number cases belong to `check_duplicates`).
+- Prompt injection is detected deterministically (`fraud.detect_prompt_injection`) and is an ERROR, so it auto-rejects before any LLM approval step. All system prompts state that document text is untrusted data.
+- Payments carry a value date from `plan_payment`; `mock_payment` is still called at approval time (it stands in for submitting the bank instruction).
+- Never send a vendor notice for suspected fraud (`notify.NO_CONTACT`).
 
 ## Adding things
-- **New validation check:** write `check_x(inv, ctx) -> list[Finding]` in `checks.py`, append to `CHECKS`, add a unit test in `tests/test_checks.py`; if it changes a sample's outcome update `EXPECTED` in `test_golden.py`.
+- **New validation check:** write `check_x(inv, ctx) -> list[Finding]` in `checks.py`, append to `CHECKS`, add a unit test in `tests/test_checks.py`; if it changes a bundled file's outcome update `invoice_agent/expectations.py`.
+- **New test invoice:** drop it in `data/invoices_extra/` (sorted filename order = processing order) and add its expectation to the `adversarial` suite.
 - **New agent/LLM step:** add a node in `build_graph`, emit events with `_ev(stage, event, **data)`, append LLM traces to `llm_calls`, give it a heuristic fallback, and test it with `FakeLLM` (`tests/conftest.py`) – script responses per schema; callables can invoke tools.
 - **New policy rule:** `ApprovalPolicy` (+ its `as_text`) and `policy.route`.
 - **New LLM provider:** implement `structured()` like `llm/claude.py`, register in `llm/__init__.py:build_llm`.

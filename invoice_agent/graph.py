@@ -1,9 +1,9 @@
-"""LangGraph orchestration of the four-stage workflow.
+r"""LangGraph orchestration of the four-stage workflow.
 
     ingest -> extract <-> self_check -> validate -> risk_screen -> policy
-        policy --auto_reject--> reject_decision -----------------\
-        policy --human--------> human_decision ------------------+-> finalize -> pay -> record
-        policy --standard-----> draft ---------------------------/            \-> record
+        policy --auto_reject--> reject_decision -----------------\               /-> pay ----\
+        policy --human--------> human_decision ------------------+-> finalize --+-> notify --+-> record
+        policy --standard-----> draft ---------------------------/              \-----------/
         policy --scrutiny-----> draft <-> critique (reflection) -/
 
 Nodes return partial state updates; `events` and `llm_calls` are append-only
@@ -42,10 +42,12 @@ from .models import (
     RiskAssessment,
     Severity,
     SourceDocument,
+    VendorNotice,
 )
+from .notify import draft_vendor_notice
 from .payment.payments import execute_payment
 from .validation.checks import ValidationContext, content_hash, run_checks, total_usd
-from .validation.fraud import risk_finding, screen
+from .validation.fraud import injection_finding, risk_finding, screen
 
 log = logging.getLogger("invoice_agent")
 
@@ -68,6 +70,7 @@ class PipelineState(TypedDict, total=False):
     decision: Decision
     guardrail_note: Optional[str]
     payment: PaymentResult
+    vendor_notice: Optional[VendorNotice]
     status: FinalStatus
     error: Optional[str]
     events: Annotated[list[dict], operator.add]
@@ -128,6 +131,7 @@ def build_graph(settings: Settings, llm: Optional[LLMClient]):
             prior_invoices=db.find_prior_invoices(settings.db_path, inv.invoice_number) if inv.invoice_number else [],
             fx_to_usd=settings.fx_to_usd,
             policy=pol,
+            ledger=db.invoices_for_vendor(settings.db_path),
         )
         findings = run_checks(inv, ctx)
         if inv.extraction_notes:
@@ -143,9 +147,11 @@ def build_graph(settings: Settings, llm: Optional[LLMClient]):
     def risk_screen(state: PipelineState) -> dict:
         risk, method, trace = screen(state["doc"], state["invoice"], state["findings"], llm)
         update: dict = {"risk": risk, "risk_method": method, "events": [_ev("validate", "fraud_screen", method=method, risk_level=risk.risk_level, signals=risk.signals)]}
-        extra = risk_finding(risk)
-        if extra:
-            update["findings"] = [*state["findings"], extra]
+        extras = [f for f in (risk_finding(risk), injection_finding(state["doc"], state["invoice"])) if f]
+        if extras:
+            update["findings"] = [*state["findings"], *extras]
+            if any(f.code == "prompt_injection_attempt" for f in extras):
+                update["events"].append(_ev("validate", "prompt_injection_blocked", matches=extras[-1].evidence.get("matches")))
         if trace:
             update["llm_calls"] = [{"stage": "fraud_screen", **trace}]
         return update
@@ -215,15 +221,22 @@ def build_graph(settings: Settings, llm: Optional[LLMClient]):
         return {"decision": decision, "guardrail_note": note, "events": events}
 
     def after_finalize(state: PipelineState) -> str:
-        return "pay" if state["decision"].decision == DecisionType.APPROVE else "record"
+        return {DecisionType.APPROVE: "pay", DecisionType.REJECT: "notify"}.get(state["decision"].decision, "record")
+
+    def notify(state: PipelineState) -> dict:
+        notice, method, trace = draft_vendor_notice(state["invoice"], state["findings"], state["decision"], llm)
+        update: dict = {"vendor_notice": notice, "events": [_ev("payment", "vendor_notice_drafted" if notice else "vendor_notice_suppressed", method=method, subject=notice.subject if notice else None)]}
+        if trace:
+            update["llm_calls"] = [{"stage": "vendor_notice", **trace}]
+        return update
 
     # --------------------------------------------------------------- payment
     def pay(state: PipelineState) -> dict:
-        result = execute_payment(settings.db_path, state["invoice"])
+        result = execute_payment(settings.db_path, state["invoice"], settings.today())
         status = FinalStatus.PAID if result.status == "success" else FinalStatus.FAILED
         if result.status == "skipped_duplicate":
             status = FinalStatus.REJECTED
-        return {"payment": result, "status": status, "events": [_ev("payment", "payment_" + result.status, amount=result.amount, currency=result.currency, vendor=result.vendor, payment_id=result.payment_id)]}
+        return {"payment": result, "status": status, "events": [_ev("payment", "payment_" + result.status, amount=result.amount, currency=result.currency, vendor=result.vendor, payment_id=result.payment_id, scheduled_for=result.scheduled_for, discount=result.discount_amount, reason=result.schedule_reason)]}
 
     def record(state: PipelineState) -> dict:
         status = state.get("status")
@@ -237,7 +250,7 @@ def build_graph(settings: Settings, llm: Optional[LLMClient]):
         ("ingest", ingest), ("extract", extract), ("self_check", self_check), ("validate", validate),
         ("risk_screen", risk_screen), ("policy", policy_node), ("reject_decision", reject_decision),
         ("human_decision", human_decision), ("draft", draft), ("critique", critique),
-        ("finalize", finalize), ("pay", pay), ("record", record),
+        ("finalize", finalize), ("pay", pay), ("notify", notify), ("record", record),
     ]:
         g.add_node(name, fn)
     g.add_edge(START, "ingest")
@@ -251,8 +264,9 @@ def build_graph(settings: Settings, llm: Optional[LLMClient]):
     g.add_edge("human_decision", "finalize")
     g.add_conditional_edges("draft", after_draft, ["critique", "finalize"])
     g.add_conditional_edges("critique", after_critique, ["draft", "finalize"])
-    g.add_conditional_edges("finalize", after_finalize, ["pay", "record"])
+    g.add_conditional_edges("finalize", after_finalize, ["pay", "notify", "record"])
     g.add_edge("pay", "record")
+    g.add_edge("notify", "record")
     g.add_edge("record", END)
     return g.compile()
 
@@ -313,6 +327,7 @@ def build_result(state: dict, llm: Optional[LLMClient], duration_ms: int) -> dic
         "decision": decision.model_dump(mode="json") if decision else None,
         "guardrail_note": state.get("guardrail_note"),
         "payment": state["payment"].model_dump(mode="json") if state.get("payment") else None,
+        "vendor_notice": state["vendor_notice"].model_dump(mode="json") if state.get("vendor_notice") else None,
         "llm": {
             "provider": llm.provider if llm else "offline",
             "model": llm.model if llm else None,

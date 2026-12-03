@@ -31,6 +31,7 @@ class Invoice(BaseModel):
     vendor: Optional[str] = Field(None, description="Vendor / supplier legal name. Null if blank.")
     vendor_address: Optional[str] = None
     vendor_email: Optional[str] = Field(None, description="Sender or remittance email if present")
+    bill_to: Optional[str] = Field(None, description="The customer the invoice is addressed to ('Bill To' / 'TO'), verbatim; null if not printed")
     invoice_date: Optional[str] = Field(None, description="ISO date YYYY-MM-DD, or the raw text if it cannot be parsed")
     due_date: Optional[str] = Field(None, description="ISO date YYYY-MM-DD, or the raw text if it cannot be parsed (e.g. 'yesterday')")
     currency: str = Field("USD", description="ISO 4217 currency code")
@@ -129,9 +130,19 @@ class PaymentResult(BaseModel):
     status: Literal["success", "failed", "skipped_duplicate"]
     payment_id: Optional[int] = None
     vendor: str
-    amount: float
+    amount: float  # amount actually remitted (after any early-payment discount)
     currency: str
     message: str = ""
+    scheduled_for: Optional[str] = None  # bank value date (ISO)
+    discount_amount: float = 0.0  # early-payment discount captured
+    schedule_reason: str = ""
+
+
+class VendorNotice(BaseModel):
+    """Message to the vendor explaining a rejection and what to send back."""
+
+    subject: str
+    body: str = Field(description="Polite, specific email body listing each problem and the correction needed")
 
 
 class FinalStatus(str, Enum):

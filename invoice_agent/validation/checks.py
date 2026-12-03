@@ -30,6 +30,20 @@ class ValidationContext:
     prior_invoices: list[dict]  # ledger rows with the same invoice number
     fx_to_usd: dict[str, float]
     policy: ApprovalPolicy = field(default_factory=ApprovalPolicy)
+    ledger: list[dict] = field(default_factory=list)  # all prior ledger rows (for cross-invoice controls)
+
+    def same_vendor_history(self, inv: Invoice) -> list[tuple[dict, Invoice]]:
+        """Prior invoices from the same vendor, with a *different* invoice number."""
+        key = vendor_key(inv.vendor or "")
+        out = []
+        for row in self.ledger:
+            if not key or vendor_key(row.get("vendor") or "") != key or row.get("invoice_number") == inv.invoice_number:
+                continue
+            try:
+                out.append((row, Invoice.model_validate_json(row["extracted_json"])))
+            except ValueError:
+                continue
+        return out
 
 
 # --------------------------------------------------------------------------- #
@@ -80,11 +94,12 @@ def parse_iso(s: Optional[str]) -> Optional[date]:
         return None
 
 
-def content_hash(inv: Invoice) -> str:
-    """Format-independent fingerprint: the same invoice as .txt and .pdf hashes the same."""
+def content_hash(inv: Invoice, include_number: bool = True) -> str:
+    """Format-independent fingerprint: the same invoice as .txt and .pdf hashes the same.
+    With include_number=False it detects the same bill re-sent under a new number."""
     payload = {
         "vendor": vendor_key(inv.vendor or ""),
-        "number": inv.invoice_number,
+        "number": inv.invoice_number if include_number else None,
         "items": sorted((item_key(li.item), li.quantity, li.unit_price) for li in inv.line_items),
         "total": round(inv.total or 0, 2),
     }
@@ -290,6 +305,56 @@ def check_duplicates(inv: Invoice, ctx: ValidationContext) -> list[Finding]:
     return f
 
 
+def check_bill_to(inv: Invoice, ctx: ValidationContext) -> list[Finding]:
+    if inv.bill_to and "acme" not in inv.bill_to.lower():
+        return [Finding(code="not_billed_to_acme", severity=W, category="integrity", message=f"Invoice is addressed to '{inv.bill_to}', not Acme Corp - possibly misdirected or another company's bill.", evidence={"bill_to": inv.bill_to})]
+    return []
+
+
+def check_renumbered_duplicate(inv: Invoice, ctx: ValidationContext) -> list[Finding]:
+    """Same vendor, same lines, same total - but a new invoice number. Classic
+    duplicate-payment leak that number-based duplicate checks miss."""
+    mine = content_hash(inv, include_number=False)
+    for row, prior in ctx.same_vendor_history(inv):
+        if row["status"] != "REJECTED" and content_hash(prior, include_number=False) == mine:
+            return [Finding(code="possible_duplicate", severity=W, category="duplicate", message=f"Identical lines and total to {prior.invoice_number} ({row['status'].lower().replace('_', ' ')}, from {_name(row)}) but a different invoice number.", evidence={"prior_invoice": prior.invoice_number, "prior_status": row["status"]})]
+    return []
+
+
+def check_threshold_gaming(inv: Invoice, ctx: ValidationContext) -> list[Finding]:
+    """Invoices just under the VP threshold, and split billing across invoices."""
+    usd = total_usd(inv, ctx.fx_to_usd)
+    thr = ctx.policy.vp_review_threshold_usd
+    if usd is None or usd <= 0 or usd > thr:
+        return []
+    f: list[Finding] = []
+    if usd >= thr * (1 - ctx.policy.near_threshold_pct):
+        f.append(Finding(code="just_below_approval_threshold", severity=I, category="integrity", message=f"${usd:,.2f} is within {ctx.policy.near_threshold_pct:.0%} of the ${thr:,.0f} VP-review threshold."))
+    issued = parse_iso(inv.invoice_date)
+    if issued is None:
+        return f
+    related = []
+    for row, prior in ctx.same_vendor_history(inv):
+        d = parse_iso(prior.invoice_date)
+        if row["status"] == "REJECTED" or d is None or row.get("total_usd") is None or row["total_usd"] > thr:
+            continue
+        if abs((d - issued).days) <= ctx.policy.split_billing_window_days:
+            related.append((prior.invoice_number, row["total_usd"]))
+    combined = usd + sum(t for _, t in related)
+    if related and combined > thr:
+        names = ", ".join(n or "?" for n, _ in related)
+        f.append(
+            Finding(
+                code="possible_split_billing",
+                severity=W,
+                category="integrity",
+                message=f"With {names} from the same vendor within {ctx.policy.split_billing_window_days} days, the combined ${combined:,.2f} exceeds the ${thr:,.0f} VP threshold that each invoice stays under.",
+                evidence={"related": related, "combined_usd": round(combined, 2)},
+            )
+        )
+    return f
+
+
 def _name(prior: dict) -> str:
     return (prior.get("source_path") or "?").split("/")[-1]
 
@@ -303,6 +368,9 @@ CHECKS: list[Callable[[Invoice, ValidationContext], list[Finding]]] = [
     check_currency,
     check_vendor,
     check_duplicates,
+    check_renumbered_duplicate,
+    check_threshold_gaming,
+    check_bill_to,
 ]
 
 

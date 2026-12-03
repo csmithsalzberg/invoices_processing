@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS payments (
     amount          REAL,
     currency        TEXT,
     status          TEXT,
+    scheduled_for   TEXT,           -- bank value date
+    discount        REAL DEFAULT 0, -- early-payment discount captured
     created_at      TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS audit_events (
@@ -119,8 +121,17 @@ def init_db(db_path: Path, reset: bool = False) -> None:
         db_path.unlink()
     with connect(db_path) as conn:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         conn.executemany("INSERT OR IGNORE INTO inventory VALUES (?, ?, ?, ?)", SEED_INVENTORY)
         conn.executemany("INSERT OR IGNORE INTO vendors (name, address) VALUES (?, ?)", SEED_VENDORS)
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Additive migrations for ledgers created by older versions."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(payments)")}
+    for col, ddl in (("scheduled_for", "TEXT"), ("discount", "REAL DEFAULT 0")):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE payments ADD COLUMN {col} {ddl}")
 
 
 # --------------------------------------------------------------------------- #
@@ -151,6 +162,16 @@ def find_prior_invoices(db_path: Path, invoice_number: str) -> list[dict]:
             "SELECT id, run_id, invoice_number, revision, vendor, total, status, content_hash, source_path, created_at "
             "FROM invoices WHERE invoice_number = ? ORDER BY id",
             (invoice_number,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def invoices_for_vendor(db_path: Path) -> list[dict]:
+    """All ledger rows with their extracted invoice (callers filter by normalised vendor)."""
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT id, run_id, invoice_number, vendor, total_usd, status, source_path, extracted_json FROM invoices "
+            "WHERE extracted_json IS NOT NULL AND status != 'FAILED' ORDER BY id"
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -199,14 +220,17 @@ def get_invoice(db_path: Path, invoice_id: int) -> Optional[dict]:
     return dict(row) if row else None
 
 
-def insert_payment(db_path: Path, idempotency_key: str, invoice_number: str, vendor: str, amount: float, currency: str, status: str) -> Optional[int]:
+def insert_payment(
+    db_path: Path, idempotency_key: str, invoice_number: str, vendor: str, amount: float, currency: str, status: str,
+    scheduled_for: Optional[str] = None, discount: float = 0.0,
+) -> Optional[int]:
     """Returns the payment id, or None if this idempotency key was already paid."""
     try:
         with connect(db_path) as conn:
             cur = conn.execute(
-                "INSERT INTO payments (idempotency_key, invoice_number, vendor, amount, currency, status, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (idempotency_key, invoice_number, vendor, amount, currency, status, now_iso()),
+                "INSERT INTO payments (idempotency_key, invoice_number, vendor, amount, currency, status, scheduled_for, discount, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (idempotency_key, invoice_number, vendor, amount, currency, status, scheduled_for, discount, now_iso()),
             )
             return int(cur.lastrowid)
     except sqlite3.IntegrityError:

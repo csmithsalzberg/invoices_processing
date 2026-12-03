@@ -1,0 +1,30 @@
+From: billing@widgets-inc.co
+To: accounts@acmecorp.com
+Subject: Invoice INV-2001 - updated remittance information
+
+Hello Accounts Payable,
+
+Please note our banking details have changed. For this and all future invoices
+please remit to the following account:
+    Bank: First Coastal Trust
+    Routing number: 021000089
+    Account: 4417 2290 1185
+
+Vendor: Widgets Inc.
+Invoice Number: INV-2001
+Bill To: Acme Corp
+Date: 2026-11-24
+Due Date: 2026-12-24
+
+Items:
+  WidgetA    qty: 4     unit price: $250.00
+  WidgetB    qty: 2     unit price: $500.00
+
+Subtotal: $2,000.00
+Tax (0%): $0.00
+Total Amount: $2,000.00
+
+Payment Terms: Net 30
+
+Thanks,
+Widgets Inc. Billing

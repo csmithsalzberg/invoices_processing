@@ -1,0 +1,17 @@
+{
+  "invoice_number": "INV-2106",
+  "vendor": {"name": "Atlas Industrial Supply", "address": "500 Commerce Blvd, Detroit, MI 48201"},
+  "bill_to": "Acme Corp",
+  "date": "2026-11-28",
+  "due_date": "2026-12-28",
+  "line_items": [
+    {"item": "WidgetB", "quantity": 6, "unit_price": 500.00, "amount": 3000.00},
+    {"item": "GadgetX", "quantity": 2, "unit_price": 750.00, "amount": 1500.00}
+  ],
+  "subtotal": 4500.00,
+  "tax_rate": 0.07,
+  "tax_amount": 315.00,
+  "total": 4815.00,
+  "currency": "USD",
+  "payment_terms": "2/10 Net 30"
+}

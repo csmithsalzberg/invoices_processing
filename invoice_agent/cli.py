@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -30,7 +31,7 @@ SEV_ICON = {"error": "✖", "warning": "▲", "info": "·"}
 STAGE_LABEL = {
     "ingest": "Ingest", "extract": "Extract", "self_check": "Self-check", "validate": "Validate",
     "risk_screen": "Fraud screen", "policy": "Policy", "reject_decision": "Decision", "human_decision": "Decision",
-    "draft": "VP draft", "critique": "Audit critique", "finalize": "Finalize", "pay": "Payment", "record": "Record",
+    "draft": "VP draft", "critique": "Audit critique", "finalize": "Finalize", "pay": "Payment", "notify": "Vendor email", "record": "Record",
 }
 INVOICE_EXTS = {".txt", ".pdf", ".json", ".csv", ".xml", ".eml"}
 
@@ -44,7 +45,9 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         "  python main.py --invoice_path=data/invoices/invoice_1001.txt\n"
         "  python main.py --invoice_path=data/invoices --reset-db\n"
         "  python main.py --review\n"
-        "  python main.py --approve 5 --reviewer 'J. Doe' --note 'PO amendment verified'\n",
+        "  python main.py --approve 5 --reviewer 'J. Doe' --note 'PO amendment verified'\n"
+        "  python main.py --watch data/inbox\n"
+        "  python main.py --eval --llm claude\n",
     )
     p.add_argument("--invoice_path", "--invoice-path", dest="invoice_path", help="Invoice file, or a directory to process every invoice in it")
     p.add_argument("--llm", choices=["auto", "claude", "grok", "offline"], default=None, help="LLM provider (default: auto-detect from API keys)")
@@ -57,6 +60,10 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     p.add_argument("--reviewer", default="", help="Your name, recorded in the audit trail")
     p.add_argument("--note", default="", help="Reason for the review decision")
     p.add_argument("--ledger", action="store_true", help="Show the AP ledger and KPIs")
+    p.add_argument("--eval", action="store_true", help="Grade the system on the bundled invoice suites (isolated temp ledger)")
+    p.add_argument("--suite", choices=["samples", "adversarial"], action="append", help="Limit --eval to a suite (repeatable)")
+    p.add_argument("--watch", metavar="DIR", help="Inbox mode: process every new invoice dropped into DIR until Ctrl-C")
+    p.add_argument("--interval", type=float, default=3.0, help="Polling interval for --watch, seconds")
     return p.parse_args(argv)
 
 
@@ -72,6 +79,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         return do_review(settings, args)
     if args.ledger:
         return show_ledger(settings)
+    if args.eval:
+        return run_eval_cmd(settings, args)
+    if args.watch:
+        return watch(settings, args)
     if not args.invoice_path:
         console.print("[red]Nothing to do.[/] Pass --invoice_path (or --review / --ledger). See --help.")
         return 2
@@ -149,10 +160,20 @@ def _describe(e: dict) -> str:
         return f"round {d['round']} ({d['method']}): [bold]{d['decision']}[/]{tools}"
     if ev == "critique":
         return f"round {d['round']}: [{'green' if d['verdict'] == 'accept' else 'yellow'}]{d['verdict']}[/]" + (f" - {'; '.join(d['issues'])}" if d["issues"] else "")
+    if ev == "auto_rejected":
+        return "blocked by policy rule 1: " + ", ".join(dict.fromkeys(d["errors"]))
     if ev == "final_decision":
         return f"[bold]{d['decision']}[/] (confidence {d['confidence']:.0%})"
     if ev.startswith("payment_"):
-        return f"{ev.removeprefix('payment_')}: {d['amount']:,.2f} {d['currency']} -> {d['vendor']}"
+        extra = f" · value date {d['scheduled_for']}" if d.get("scheduled_for") else ""
+        extra += f" · [green]discount {d['discount']:,.2f} captured[/]" if d.get("discount") else ""
+        return f"{ev.removeprefix('payment_')}: {d['amount']:,.2f} {d['currency']} -> {d['vendor']}{extra}"
+    if ev == "vendor_notice_drafted":
+        return f"drafted correction request to vendor ({d['method']}): “{d['subject']}”"
+    if ev == "vendor_notice_suppressed":
+        return "[yellow]no vendor contact (suspected fraud or no vendor identified)"
+    if ev == "prompt_injection_blocked":
+        return f"[red]prompt injection blocked:[/] {', '.join(repr(m) for m in d['matches'])}"
     if ev in ("recorded", "rejection_logged", "queued_for_review"):
         return f"[{STATUS_STYLE.get(d.get('status'), '')}]{d.get('status')}[/] saved to ledger"
     return ev.replace("_", " ") + (f" - {d}" if d else "")
@@ -199,7 +220,12 @@ def render_result(r: dict) -> None:
             body.append(f"\n • {cond}", style="italic")
     if r.get("payment"):
         p = r["payment"]
-        body.append(f"\n\nPayment #{p['payment_id']}: {p['amount']:,.2f} {p['currency']} to {p['vendor']} ({p['status']})", style="green")
+        body.append(f"\n\nPayment #{p['payment_id']}: {p['amount']:,.2f} {p['currency']} to {p['vendor']} ({p['status']}), value date {p.get('scheduled_for')}", style="green")
+        if p.get("schedule_reason"):
+            body.append(f"\n{p['schedule_reason']}", style="green")
+    if r.get("vendor_notice"):
+        n = r["vendor_notice"]
+        parts.append(Panel(n["body"], title=f"Draft email to vendor · {n['subject']}", border_style="blue"))
     llm = r["llm"]
     footer = f"run {r['run_id']} · {r['duration_ms']} ms · {llm['provider']}" + (f" · {llm['calls']} LLM calls · {llm['input_tokens'] + llm['output_tokens']:,} tokens" if llm["calls"] else "")
     parts.append(Text())
@@ -234,11 +260,14 @@ def render_batch_summary(results: list[dict]) -> None:
     console.print()
     console.print(t)
     errors = sum(1 for r in results for f in r["findings"] if f["severity"] == "error")
-    dupes = sum(1 for r in results for f in r["findings"] if f["code"] == "duplicate_invoice")
+    dupes = sum(1 for r in results for f in r["findings"] if f["code"] in ("duplicate_invoice", "possible_duplicate"))
+    discounts = sum((r.get("payment") or {}).get("discount_amount", 0) for r in results)
+    notices = sum(1 for r in results if r.get("vendor_notice"))
     avg = sum(r["duration_ms"] for r in results) / n
     console.print(
         f"  [bold]{(len(paid) + len(rejected)) / n:.0%}[/] decided without a human · "
         f"[bold]{errors}[/] blocking issues caught · [bold]{dupes}[/] double payment(s) prevented · "
+        f"[bold]{notices}[/] vendor correction emails drafted · [bold]${discounts:,.2f}[/] early-pay discounts captured · "
         f"avg [bold]{avg / 1000:.1f}s[/] per invoice (vs. ~5 days manual)" if avg >= 1000 else f"avg [bold]{avg:.0f} ms[/] per invoice (vs. ~5 days manual)"
     )
     if review:
@@ -279,6 +308,68 @@ def do_review(settings: Settings, args: argparse.Namespace) -> int:
         console.print(f"[red]{exc}")
         return 2
     console.print(f"[{STATUS_STYLE.get(out['status'], '')}]{out['invoice_number']} -> {out['status']}[/]" + (f" · payment #{out['payment']['payment_id']}" if out.get("payment") and out["payment"].get("payment_id") else ""))
+    return 0
+
+
+def run_eval_cmd(settings: Settings, args: argparse.Namespace) -> int:
+    from .evaluate import run_eval
+
+    llm = build_llm(settings, args.llm)
+    console.print(Panel.fit(f"[bold]Eval[/] · LLM: {f'{llm.provider} · {llm.model}' if llm else 'offline'} · isolated temp ledger", border_style="cyan"))
+    with console.status("Running suites..."):
+        reports = run_eval(settings, llm, args.suite)
+    exit_code = 0
+    for rep in reports:
+        t = Table(title=f"Suite: {rep['suite']}", box=box.SIMPLE_HEAD)
+        for c in ("File", "Expected", "Actual", "Result"):
+            t.add_column(c)
+        for row in rep["rows"]:
+            mark = Text("✔ pass", style="green") if row["ok"] else Text("✖ " + ("wrong status" if not row["status_ok"] else "missing " + ", ".join(row["missing_codes"])), style="red")
+            t.add_row(row["file"], row["expected"], row["actual"], mark)
+        console.print(t)
+        console.print(
+            f"  [bold]{rep['passed']}/{rep['total']}[/] pass · status accuracy {rep['status_accuracy']:.0%} · {rep['seconds']}s · "
+            f"{rep['llm_calls']} LLM calls · {rep['input_tokens'] + rep['output_tokens']:,} tokens · {rep['fallbacks']} heuristic fallback(s)\n"
+        )
+        exit_code |= int(rep["passed"] != rep["total"])
+    if args.json:
+        print(json.dumps(reports, indent=2, default=str))
+    return exit_code
+
+
+def pending_files(inbox: Path, seen: set[str]) -> list[Path]:
+    """Invoice files in the inbox not yet processed (by path + size + mtime)."""
+    out = []
+    for f in sorted(inbox.iterdir()):
+        if f.is_file() and f.suffix.lower() in INVOICE_EXTS:
+            sig = f"{f.resolve()}:{f.stat().st_size}:{f.stat().st_mtime_ns}"
+            if sig not in seen:
+                seen.add(sig)
+                out.append(f)
+    return out
+
+
+def watch(settings: Settings, args: argparse.Namespace) -> int:
+    """Inbox mode - stands in for the email intake: drop files in a folder and
+    they are processed as they arrive. Files already in the ledger are skipped."""
+    inbox = Path(args.watch)
+    inbox.mkdir(parents=True, exist_ok=True)
+    llm = build_llm(settings, args.llm)
+    graph = build_graph(settings, llm)
+    known = {str(Path(r["source_path"]).resolve()) for r in db.list_invoices(settings.db_path)}
+    seen: set[str] = set()
+    for f in pending_files(inbox, seen):  # prime: skip what the ledger already has
+        if str(f.resolve()) not in known:
+            seen.discard(f"{f.resolve()}:{f.stat().st_size}:{f.stat().st_mtime_ns}")
+    console.print(Panel.fit(f"Watching [bold]{inbox}[/] every {args.interval:g}s · LLM: {llm.provider if llm else 'offline'} · Ctrl-C to stop", border_style="cyan"))
+    try:
+        while True:
+            for f in pending_files(inbox, seen):
+                time.sleep(0.2)  # let the writer finish
+                render_batch_line(process_invoice(f, settings, llm, graph=graph))
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        console.print("\nStopped watching.")
     return 0
 
 

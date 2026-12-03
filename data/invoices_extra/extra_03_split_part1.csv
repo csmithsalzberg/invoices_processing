@@ -1,0 +1,7 @@
+Invoice Number,Vendor,Date,Due Date,Item,Qty,Unit Price,Line Total
+INV-2101,Reliable Components Inc.,2026-11-20,2026-12-20,WidgetA,10,250.00,2500.00
+INV-2101,Reliable Components Inc.,2026-11-20,2026-12-20,WidgetB,8,500.00,4000.00
+INV-2101,Reliable Components Inc.,2026-11-20,2026-12-20,GadgetX,4,750.00,3000.00
+,,,,,,Subtotal:,9500.00
+,,,,,,Tax (0%):,0.00
+,,,,,,Total:,9500.00

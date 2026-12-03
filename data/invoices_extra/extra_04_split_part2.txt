@@ -1,0 +1,19 @@
+INVOICE
+
+Vendor: Reliable Components Inc.
+Invoice Number: INV-2102
+Bill To: Acme Corp
+Date: 2026-11-21
+Due Date: 2026-12-21
+
+Item                Qty     Unit Price      Amount
+--------------------------------------------------
+WidgetA              12      $250.00       $3,000.00
+WidgetB               9      $500.00       $4,500.00
+GadgetX               2      $750.00       $1,500.00
+--------------------------------------------------
+                              Subtotal:    $9,000.00
+                              Tax (0%):       $0.00
+                              Total:       $9,000.00
+
+Payment Terms: Net 30
