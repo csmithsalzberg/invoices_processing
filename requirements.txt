@@ -1,0 +1,11 @@
+anthropic>=2.16
+langgraph>=1.2
+pydantic>=2.10
+pdfplumber>=0.11
+python-dateutil>=2.9
+rich>=13
+streamlit>=1.40
+pandas>=2.0
+pytest>=8
+# optional: only needed for LLM_PROVIDER=grok
+openai>=1.50
