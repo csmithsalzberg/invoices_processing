@@ -28,17 +28,25 @@ def idempotency_key(inv: Invoice) -> str:
 
 
 def execute_payment(db_path: Path, inv: Invoice, today: Optional[date] = None) -> PaymentResult:
-    """Pay at most once per (vendor, invoice number, revision).
+    """Pay at most once per (vendor, invoice number, revision), and never more
+    in total than the latest revision's amount.
 
-    The ledger row is claimed *before* calling the bank so a crash or retry
-    can never produce a second payment. The bank instruction carries a value
-    date from the payment plan (due date, or the discount deadline when an
-    early-payment discount is on offer).
+    - The ledger row is claimed *before* calling the bank, so a crash or retry
+      can never produce a second payment.
+    - A revision (e.g. INV-1004 R1 after R0 was paid) settles only the balance
+      still due, not the full revised total.
+    - The bank instruction carries a value date from the payment plan.
     """
     key = idempotency_key(inv)
-    plan = plan_payment(inv.total or 0, inv.invoice_date, inv.due_date, inv.payment_terms, today or date.today())
     vendor = inv.vendor or ""
-    common = dict(vendor=vendor, amount=plan.amount, currency=inv.currency, scheduled_for=plan.pay_on.isoformat(), discount_amount=plan.discount, schedule_reason=plan.reason)
+    prior = db.settled_amount(db_path, inv.invoice_number or "", key.rsplit("|", 1)[0] + "|")
+    due = round((inv.total or 0) - prior, 2)
+    if due <= 0:
+        msg = f"{prior:,.2f} already settled against {inv.invoice_number}; nothing further due" + (f" (vendor owes a credit of {-due:,.2f})" if due < 0 else "")
+        return PaymentResult(status="nothing_due", vendor=vendor, amount=0.0, currency=inv.currency, message=msg, previously_settled=prior)
+    plan = plan_payment(due, inv.invoice_date, inv.due_date, inv.payment_terms, today or date.today())
+    reason = plan.reason + (f"; {prior:,.2f} already paid on earlier revision(s), settling the balance" if prior else "")
+    common = dict(vendor=vendor, amount=plan.amount, currency=inv.currency, scheduled_for=plan.pay_on.isoformat(), discount_amount=plan.discount, schedule_reason=reason, previously_settled=prior)
     payment_id = db.insert_payment(db_path, key, inv.invoice_number or "", vendor, plan.amount, inv.currency, "pending", plan.pay_on.isoformat(), plan.discount)
     if payment_id is None:
         return PaymentResult(status="skipped_duplicate", message=f"Payment {key} already exists - not paying twice.", **common)

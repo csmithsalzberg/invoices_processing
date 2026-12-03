@@ -6,9 +6,9 @@ import os
 from typing import Optional
 
 from ..config import Settings
-from .base import LLMClient, LLMError, LLMResult, Tool, ToolCall
+from .base import LLMClient, LLMConfigError, LLMError, LLMResult, Tool, ToolCall
 
-__all__ = ["LLMClient", "LLMError", "LLMResult", "Tool", "ToolCall", "build_llm"]
+__all__ = ["LLMClient", "LLMConfigError", "LLMError", "LLMResult", "Tool", "ToolCall", "build_llm"]
 
 
 def build_llm(settings: Settings, provider: Optional[str] = None) -> Optional[LLMClient]:

@@ -19,7 +19,7 @@ from rich.text import Text
 from . import db
 from .config import Settings, get_settings
 from .graph import build_graph, process_invoice
-from .llm import build_llm
+from .llm import LLMConfigError, build_llm
 from .logging_setup import configure_logging
 from .review import ReviewError, resolve_review
 
@@ -68,6 +68,15 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    try:
+        return _main(argv)
+    except LLMConfigError as exc:
+        console.print(f"\n[bold red]LLM configuration problem:[/] {exc}")
+        console.print("Nothing further was processed. Fix the setting, or run with [cyan]--llm offline[/].")
+        return 2
+
+
+def _main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
     settings = get_settings()
     configure_logging(settings.log_path, args.verbose)

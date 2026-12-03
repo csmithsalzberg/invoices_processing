@@ -237,6 +237,18 @@ def insert_payment(
         return None
 
 
+def settled_amount(db_path: Path, invoice_number: str, idempotency_prefix: str) -> float:
+    """Gross amount (remitted + discount taken) already settled for this
+    vendor+invoice number across all revisions."""
+    with connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(amount + COALESCE(discount, 0)), 0) FROM payments "
+            "WHERE invoice_number = ? AND substr(idempotency_key, 1, ?) = ? AND status = 'success'",
+            (invoice_number, len(idempotency_prefix), idempotency_prefix),
+        ).fetchone()
+    return float(row[0])
+
+
 def list_payments(db_path: Path) -> list[dict]:
     with connect(db_path) as conn:
         return [dict(r) for r in conn.execute("SELECT * FROM payments ORDER BY id").fetchall()]

@@ -149,3 +149,57 @@ def test_eval_harness_grades_offline_baseline(settings):
 
     reports = run_eval(settings, None, ["adversarial"])
     assert reports[0]["passed"] == reports[0]["total"] == 10
+
+
+# ---------------------------------------------------------------- review fixes
+@pytest.mark.parametrize("text", ["Vendor: Swift Logistics LLC", "Calibration test equipment, qty 2", "Wire harness assembly"])
+def test_fraud_heuristic_avoids_common_false_positives(text):
+    from invoice_agent.models import SourceDocument
+
+    doc = SourceDocument(path="x.txt", format="txt", text=text, content_sha256="x")
+    assert heuristic_screen(doc, Invoice(vendor="Swift Logistics LLC"), []).risk_level == "low"
+
+
+def test_out_of_band_controls_always_route_to_a_human():
+    from invoice_agent.approval.policy import HUMAN_REQUIRED, route
+    from invoice_agent.config import ApprovalPolicy
+    from invoice_agent.models import Finding, PolicyRoute, Severity
+
+    for code in ("possible_duplicate", "possible_split_billing", "not_billed_to_acme", "payment_instruction_change"):
+        assert code in HUMAN_REQUIRED
+        f = Finding(code=code, severity=Severity.WARNING, category="fraud", message="x")
+        assert route([f], None, 500.0, ApprovalPolicy()).route == PolicyRoute.HUMAN
+
+
+def test_unexpected_crash_is_contained_to_one_invoice(settings, monkeypatch):
+    from invoice_agent.validation import checks
+
+    def boom(inv, ctx):
+        raise ZeroDivisionError("bug")
+
+    monkeypatch.setattr(checks, "CHECKS", [*checks.CHECKS, boom])
+    graph = build_graph(settings, None)
+    r = process_invoice(INVOICES / "invoice_1001.txt", settings, None, graph=graph)
+    assert r["status"] == "FAILED" and "ZeroDivisionError" in r["error"] and r["payment"] is None
+    assert db.list_invoices(settings.db_path)[0]["status"] == "FAILED"  # recorded, not lost
+
+
+def test_llm_config_error_aborts_instead_of_silently_degrading(settings):
+    from invoice_agent.llm import LLMConfigError
+
+    from .conftest import FakeLLM
+
+    llm = FakeLLM({Invoice: [LLMConfigError("bad key")]})
+    with pytest.raises(LLMConfigError):
+        process_invoice(INVOICES / "invoice_1001.txt", settings, llm)
+
+
+def test_cli_reports_config_error_cleanly(settings, monkeypatch, capsys):
+    from invoice_agent import cli
+    from invoice_agent.llm import LLMConfigError
+
+    from .conftest import FakeLLM
+
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "build_llm", lambda s, p: FakeLLM({Invoice: [LLMConfigError("No Anthropic credentials found")]}))
+    assert cli.main(["--invoice_path", str(INVOICES / "invoice_1001.txt")]) == 2

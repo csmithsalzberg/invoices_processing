@@ -56,6 +56,9 @@ scheduling (tests/eval pin 2026-12-03 via `expectations.EVAL_AS_OF`).
 - Prompt injection is detected deterministically (`fraud.detect_prompt_injection`) and is an ERROR, so it auto-rejects before any LLM approval step. All system prompts state that document text is untrusted data.
 - Payments carry a value date from `plan_payment`; `mock_payment` is still called at approval time (it stands in for submitting the bank instruction).
 - Never send a vendor notice for suspected fraud (`notify.NO_CONTACT`).
+- Payments net out earlier revisions: `execute_payment` pays `total - settled_amount(vendor, number)`; a revision below what was paid returns `nothing_due` (vendor owes a credit).
+- Controls that need out-of-band verification (`policy.HUMAN_REQUIRED`: revisions, possible duplicates, split billing, wrong bill-to, bank-detail changes) always route to a human - never left to LLM judgment.
+- Error taxonomy: `LLMError` = one call failed → agent falls back to heuristics. `LLMConfigError` (bad key/model/request, 400/401/403/404) = abort the run loudly; never fall back, or a broken setup looks healthy. Any other exception inside the graph → that invoice is recorded FAILED and the batch continues.
 
 ## Adding things
 - **New validation check:** write `check_x(inv, ctx) -> list[Finding]` in `checks.py`, append to `CHECKS`, add a unit test in `tests/test_checks.py`; if it changes a bundled file's outcome update `invoice_agent/expectations.py`.
@@ -69,7 +72,18 @@ scheduling (tests/eval pin 2026-12-03 via `expectations.EVAL_AS_OF`).
 - Opus 5.5: thinking is always on (don't send `thinking: disabled`/`budget_tokens`), no forced `tool_choice`, no assistant prefill. Control depth with `effort` (extraction/fraud/critic `medium`, VP draft `high`).
 - Check `stop_reason` (`refusal`, `max_tokens`) before parsing; adapter raises `LLMError`.
 
+## End-to-end test with a real key (next step)
+```bash
+export ANTHROPIC_API_KEY=...
+.venv/bin/python main.py --eval --llm claude --suite adversarial   # ~10 invoices, cheaper first pass
+.venv/bin/python main.py --eval --llm claude                       # both suites (~30 invoices, ~70 LLM calls)
+INVOICE_AS_OF=2026-12-03 .venv/bin/python main.py --invoice_path=data/invoices/invoice_1012.pdf --llm claude --reset-db
+```
+Check: pass count vs the 30/30 offline baseline, `heuristic fallback(s)` should be 0, review rounds/tool calls appear in single-invoice output. Mismatches on judgment calls (e.g. 1010 rush premium, fraud screen rating a clean invoice "medium") are prompt-tuning items, not bugs - decide per case whether to adjust prompts or expectations.
+
 ## Status / known gaps
-- The Claude path is covered by stubbed-SDK tests (`tests/test_claude_adapter.py`) and FakeLLM agent tests but has **not yet been run against the live API** (no key during development). First thing to do with a key: `python main.py --invoice_path=data/invoices --reset-db --llm claude` and compare with the golden expectations.
+- The Claude path is covered by stubbed-SDK tests (`tests/test_claude_adapter.py`) and FakeLLM agent tests but has **not yet been run against the live API** (no key during development) - see the E2E section above.
+- `invoices_for_vendor` loads the whole ledger per invoice (fine for a prototype; index/filter by vendor for scale).
+- Streamlit file upload isn't covered by the scripted UI test (AppTest can't drive it); it uses the same `process_invoice` path.
 - Grok adapter (OpenAI-compatible endpoint) is untested against the live xAI API.
 - Scanned PDFs with no text layer are sent to Claude as a native PDF document; offline mode can't read them.

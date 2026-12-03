@@ -16,7 +16,7 @@ import streamlit as st
 from invoice_agent import db
 from invoice_agent.config import PROJECT_ROOT, get_settings
 from invoice_agent.graph import build_graph, process_invoice
-from invoice_agent.llm import build_llm
+from invoice_agent.llm import LLMConfigError, build_llm
 from invoice_agent.logging_setup import configure_logging
 from invoice_agent.review import ReviewError, resolve_review
 
@@ -71,11 +71,14 @@ with st.sidebar:
         files = invoice_files(SUITE_DIRS[suite])
         graph = build_graph(settings, llm)
         bar = st.progress(0.0, text="Starting…")
-        for i, f in enumerate(files, 1):
-            bar.progress(i / len(files), text=f"{f.name}")
-            process_invoice(f, settings, llm, graph=graph)
+        try:
+            for i, f in enumerate(files, 1):
+                bar.progress(i / len(files), text=f"{f.name}")
+                process_invoice(f, settings, llm, graph=graph)
+            st.toast(f"Processed {len(files)} invoices")
+        except LLMConfigError as exc:
+            st.error(f"LLM configuration problem: {exc}")
         bar.empty()
-        st.toast(f"Processed {len(files)} invoices")
     with st.expander("Danger zone"):
         if st.checkbox("I understand this deletes the ledger") and st.button("Reset ledger"):
             db.init_db(settings.db_path, reset=True)
@@ -192,9 +195,13 @@ with tab_process:
                 for e in update.get("events", []):
                     st.write(f"**{STAGE_NAMES.get(e['stage'], e['stage'])}** · {e['event'].replace('_', ' ')}")
 
-            result = process_invoice(target, settings, llm, on_update=on_update)
-            status.update(label=f"{target.name}: {status_label(result['status'])}", state="complete", expanded=False)
-        st.session_state["last_result"] = result
+            try:
+                result = process_invoice(target, settings, llm, on_update=on_update)
+                status.update(label=f"{target.name}: {status_label(result['status'])}", state="complete", expanded=False)
+                st.session_state["last_result"] = result
+            except LLMConfigError as exc:
+                status.update(label="LLM configuration problem", state="error")
+                st.error(f"{exc}")
     if st.session_state.get("last_result"):
         show_result(st.session_state["last_result"])
 

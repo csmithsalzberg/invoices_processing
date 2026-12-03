@@ -29,10 +29,9 @@ def resolve_review(settings: Settings, invoice_id: int, approve: bool, reviewer:
         inv = Invoice.model_validate_json(row["extracted_json"])
         result = execute_payment(settings.db_path, inv, settings.today())
         payment = result.model_dump()
-        status = "PAID" if result.status == "success" else "FAILED"
-        if result.status == "skipped_duplicate":
-            status = "REJECTED"
-            note = f"{note} [{result.message}]".strip()
+        status = {"success": "PAID", "skipped_duplicate": "REJECTED", "nothing_due": "PAID"}.get(result.status, "FAILED")
+        if result.status in ("skipped_duplicate", "nothing_due") or result.previously_settled:
+            note = f"{note} [{result.message if result.status != 'success' else result.schedule_reason}]".strip()
     else:
         status = "REJECTED"
 

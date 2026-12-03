@@ -127,7 +127,7 @@ class PolicyResult(BaseModel):
 
 
 class PaymentResult(BaseModel):
-    status: Literal["success", "failed", "skipped_duplicate"]
+    status: Literal["success", "failed", "skipped_duplicate", "nothing_due"]
     payment_id: Optional[int] = None
     vendor: str
     amount: float  # amount actually remitted (after any early-payment discount)
@@ -136,6 +136,7 @@ class PaymentResult(BaseModel):
     scheduled_for: Optional[str] = None  # bank value date (ISO)
     discount_amount: float = 0.0  # early-payment discount captured
     schedule_reason: str = ""
+    previously_settled: float = 0.0  # paid against earlier revisions of this invoice
 
 
 class VendorNotice(BaseModel):

@@ -8,8 +8,16 @@ from typing import Optional
 from ..config import ApprovalPolicy
 from ..models import Decision, DecisionType, Finding, PolicyResult, PolicyRoute, RiskAssessment, Severity
 
-# Findings that by policy require a human, whatever the amount.
-HUMAN_REQUIRED = {"revision_of_processed_invoice"}
+# Findings that by policy require a human, whatever the amount: each needs a
+# verification an agent can't do (call the vendor, ask purchasing, ...), so
+# leaving them to LLM judgment would only add variance.
+HUMAN_REQUIRED = {
+    "revision_of_processed_invoice",  # reconcile against what was already paid
+    "possible_duplicate",  # repeat order or double billing? ask purchasing
+    "possible_split_billing",  # policy rule 9
+    "not_billed_to_acme",  # policy rule 10
+    "payment_instruction_change",  # bank-detail changes are verified by phone, never by email
+}
 
 
 def route(findings: list[Finding], risk: Optional[RiskAssessment], total_usd: Optional[float], policy: ApprovalPolicy) -> PolicyResult:

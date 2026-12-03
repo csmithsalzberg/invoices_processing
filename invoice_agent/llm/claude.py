@@ -17,7 +17,7 @@ from typing import Optional
 import anthropic
 from pydantic import ValidationError
 
-from .base import LLMError, LLMResult, T, Tool, ToolCall
+from .base import LLMConfigError, LLMError, LLMResult, T, Tool, ToolCall
 
 MAX_TOOL_TURNS = 8
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -74,7 +74,13 @@ class ClaudeClient:
         for _ in range(MAX_TOOL_TURNS):
             try:
                 response = self._client.beta.messages.create(messages=messages, **params)
-            except anthropic.APIStatusError as exc:  # 4xx/5xx after SDK retries
+            except (anthropic.AuthenticationError, anthropic.PermissionDeniedError, anthropic.NotFoundError, anthropic.BadRequestError) as exc:
+                raise LLMConfigError(f"Claude rejected the request ({exc.status_code}): {exc.message}. Check ANTHROPIC_API_KEY and CLAUDE_MODEL.") from exc
+            except TypeError as exc:  # raised by the SDK when no credentials can be resolved
+                if "authentication" in str(exc).lower():
+                    raise LLMConfigError("No Anthropic credentials found. Set ANTHROPIC_API_KEY (or use --llm offline).") from exc
+                raise
+            except anthropic.APIStatusError as exc:  # 429 / 5xx after SDK retries
                 raise LLMError(f"Claude API error {exc.status_code}: {exc.message}") from exc
             except anthropic.APIConnectionError as exc:
                 raise LLMError(f"Claude API unreachable: {exc}") from exc

@@ -15,7 +15,7 @@ from typing import Optional
 
 from pydantic import ValidationError
 
-from .base import LLMError, LLMResult, T, Tool, ToolCall
+from .base import LLMConfigError, LLMError, LLMResult, T, Tool, ToolCall
 
 MAX_TOOL_TURNS = 8
 
@@ -62,6 +62,8 @@ class GrokClient:
             try:
                 resp = self._client.chat.completions.create(messages=messages, **kwargs)
             except Exception as exc:
+                if type(exc).__name__ in ("AuthenticationError", "PermissionDeniedError", "NotFoundError", "BadRequestError"):
+                    raise LLMConfigError(f"xAI rejected the request: {exc}. Check XAI_API_KEY and GROK_MODEL.") from exc
                 raise LLMError(f"Grok API error: {exc}") from exc
             if resp.usage:
                 in_tok += resp.usage.prompt_tokens or 0
@@ -70,7 +72,10 @@ class GrokClient:
             if msg.tool_calls:
                 messages.append(msg.model_dump(exclude_none=True))
                 for tc in msg.tool_calls:
-                    args = json.loads(tc.function.arguments or "{}")
+                    try:
+                        args = json.loads(tc.function.arguments or "{}")
+                    except json.JSONDecodeError:
+                        args = {}
                     tool = tool_map.get(tc.function.name)
                     output = tool.run(args) if tool else f'{{"error": "unknown tool {tc.function.name}"}}'
                     calls.append(ToolCall(tc.function.name, args, output))

@@ -58,3 +58,37 @@ def test_invalid_json_raises_llm_error():
     llm, _ = client_with(msg("end_turn", [NS(type="text", text='{"risk_level": "extreme"}')]))
     with pytest.raises(LLMError, match="schema"):
         llm.structured(system="s", prompt="p", schema=RiskAssessment)
+
+
+def test_auth_failure_is_a_config_error_not_a_silent_fallback():
+    import anthropic
+    import httpx
+
+    from invoice_agent.llm.base import LLMConfigError
+
+    req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    err = anthropic.AuthenticationError("invalid x-api-key", response=httpx.Response(401, request=req), body=None)
+
+    class Raising:
+        def create(self, **kw):
+            raise err
+
+    llm = ClaudeClient(client=NS(beta=NS(messages=Raising())))
+    with pytest.raises(LLMConfigError, match="ANTHROPIC_API_KEY"):
+        llm.structured(system="s", prompt="p", schema=RiskAssessment)
+
+
+def test_rate_limit_is_a_recoverable_llm_error():
+    import anthropic
+    import httpx
+
+    req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    err = anthropic.RateLimitError("slow down", response=httpx.Response(429, request=req), body=None)
+
+    class Raising:
+        def create(self, **kw):
+            raise err
+
+    llm = ClaudeClient(client=NS(beta=NS(messages=Raising())))
+    with pytest.raises(LLMError, match="429"):
+        llm.structured(system="s", prompt="p", schema=RiskAssessment)

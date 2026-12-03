@@ -26,10 +26,10 @@ _PATTERNS = [
     (r"\burgent\b|\bimmediately\b|asap|avoid penalt", "Pressure language: '{m}'"),
     (
         r"wire transfer|gift card|bitcoin|crypto|new bank|updated bank|change of bank|bank(?:ing)? details (?:have )?changed"
-        r"|new (?:remittance )?account|remit (?:payment )?to the following|routing (?:number|no)|\biban\b|swift",
+        r"|new (?:remittance )?account|remit (?:payment )?to the following|routing (?:number|no)|\biban\b|\bswift\s*(?:code|bic)\b",
         "Unusual payment instruction: '{m}'",
     ),
-    (r"\bfraud|\bfake|\bdummy\b|\btest\b", "Suspicious name/content: '{m}'"),
+    (r"\bfraud|\bfake|\bdummy\b", "Suspicious name/content: '{m}'"),
 ]
 
 
@@ -80,6 +80,27 @@ def injection_finding(doc: SourceDocument, inv: Invoice) -> Optional[Finding]:
         severity=Severity.ERROR,
         category="fraud",
         message=f"Invoice contains text aimed at manipulating an automated reviewer ({'; '.join(repr(h) for h in hits)}). Treated as an attack.",
+        evidence={"matches": hits},
+    )
+
+
+_BANK_CHANGE = re.compile(
+    r"bank(?:ing)? (?:details|information|account)s? (?:have |has )?(?:changed|been updated)|new (?:bank|remittance) (?:account|details)"
+    r"|change of bank|updated (?:bank|remittance|payment) (?:details|information|instructions)|remit (?:payment )?to the following account",
+    re.IGNORECASE,
+)
+
+
+def payment_change_finding(doc: SourceDocument) -> Optional[Finding]:
+    """Deterministic: the vendor asks to be paid somewhere new (BEC pattern)."""
+    hits = sorted({m.group(0) for m in _BANK_CHANGE.finditer(doc.text or "")})
+    if not hits:
+        return None
+    return Finding(
+        code="payment_instruction_change",
+        severity=Severity.WARNING,
+        category="fraud",
+        message=f"Invoice asks Acme to pay new bank details ({'; '.join(repr(h) for h in hits)}). Must be verified by phone with the vendor's contact on file before any payment.",
         evidence={"matches": hits},
     )
 

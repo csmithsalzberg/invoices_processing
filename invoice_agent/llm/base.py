@@ -17,8 +17,15 @@ T = TypeVar("T", bound=BaseModel)
 
 
 class LLMError(RuntimeError):
-    """Raised when a provider can't produce a valid structured answer.
-    Agents catch this and fall back to deterministic logic."""
+    """Raised when a provider can't produce a valid structured answer for one
+    call (outage, rate limit, refusal, bad JSON). Agents catch this and fall
+    back to deterministic logic."""
+
+
+class LLMConfigError(RuntimeError):
+    """Misconfiguration (missing/invalid credentials, unknown model, malformed
+    request). Deliberately NOT an LLMError: silently falling back would make a
+    broken setup look healthy, so this aborts the run with a clear message."""
 
 
 @dataclass

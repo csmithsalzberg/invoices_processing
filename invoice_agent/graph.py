@@ -29,7 +29,7 @@ from .approval.reviewer import ReviewContext, critique_decision, draft_decision
 from .config import Settings
 from .ingestion.extractor import extract_invoice, extraction_issues
 from .ingestion.loaders import IngestionError, load_document
-from .llm import LLMClient
+from .llm import LLMClient, LLMConfigError
 from .models import (
     Decision,
     DecisionType,
@@ -47,7 +47,7 @@ from .models import (
 from .notify import draft_vendor_notice
 from .payment.payments import execute_payment
 from .validation.checks import ValidationContext, content_hash, run_checks, total_usd
-from .validation.fraud import injection_finding, risk_finding, screen
+from .validation.fraud import injection_finding, payment_change_finding, risk_finding, screen
 
 log = logging.getLogger("invoice_agent")
 
@@ -147,7 +147,7 @@ def build_graph(settings: Settings, llm: Optional[LLMClient]):
     def risk_screen(state: PipelineState) -> dict:
         risk, method, trace = screen(state["doc"], state["invoice"], state["findings"], llm)
         update: dict = {"risk": risk, "risk_method": method, "events": [_ev("validate", "fraud_screen", method=method, risk_level=risk.risk_level, signals=risk.signals)]}
-        extras = [f for f in (risk_finding(risk), injection_finding(state["doc"], state["invoice"])) if f]
+        extras = [f for f in (risk_finding(risk), injection_finding(state["doc"], state["invoice"]), payment_change_finding(state["doc"])) if f]
         if extras:
             update["findings"] = [*state["findings"], *extras]
             if any(f.code == "prompt_injection_attempt" for f in extras):
@@ -173,7 +173,8 @@ def build_graph(settings: Settings, llm: Optional[LLMClient]):
 
     def human_decision(state: PipelineState) -> dict:
         p = state["policy"]
-        d = Decision(decision=DecisionType.NEEDS_HUMAN_REVIEW, rationale="Routed to a human approver: " + "; ".join(p.reasons), cited_findings=sorted({f.code for f in state["findings"] if f.severity != Severity.INFO}), confidence=1.0)
+        why = [f.message for f in state["findings"] if f.code in policy_engine.HUMAN_REQUIRED] or p.reasons
+        d = Decision(decision=DecisionType.NEEDS_HUMAN_REVIEW, rationale="Needs a person: " + " ".join(why), cited_findings=sorted({f.code for f in state["findings"] if f.severity != Severity.INFO}), confidence=1.0)
         return {"decision": d, "events": [_ev("approve", "routed_to_human", reasons=p.reasons)]}
 
     def _ctx(state: PipelineState) -> ReviewContext:
@@ -233,9 +234,7 @@ def build_graph(settings: Settings, llm: Optional[LLMClient]):
     # --------------------------------------------------------------- payment
     def pay(state: PipelineState) -> dict:
         result = execute_payment(settings.db_path, state["invoice"], settings.today())
-        status = FinalStatus.PAID if result.status == "success" else FinalStatus.FAILED
-        if result.status == "skipped_duplicate":
-            status = FinalStatus.REJECTED
+        status = {"success": FinalStatus.PAID, "nothing_due": FinalStatus.PAID, "skipped_duplicate": FinalStatus.REJECTED}.get(result.status, FinalStatus.FAILED)
         return {"payment": result, "status": status, "events": [_ev("payment", "payment_" + result.status, amount=result.amount, currency=result.currency, vendor=result.vendor, payment_id=result.payment_id, scheduled_for=result.scheduled_for, discount=result.discount_amount, reason=result.schedule_reason)]}
 
     def record(state: PipelineState) -> dict:
@@ -293,14 +292,22 @@ def process_invoice(
     graph = graph or build_graph(settings, llm)
     started = time.monotonic()
     state: dict = {"run_id": run_id, "invoice_path": str(path), "events": [], "llm_calls": []}
-    for chunk in graph.stream(state, stream_mode="updates"):
-        for node, update in chunk.items():
-            if not update:
-                continue
-            for k, v in update.items():
-                state[k] = state.get(k, []) + v if k in ("events", "llm_calls") else v
-            if on_update:
-                on_update(node, update)
+    try:
+        for chunk in graph.stream(state, stream_mode="updates"):
+            for node, update in chunk.items():
+                if not update:
+                    continue
+                for k, v in update.items():
+                    state[k] = state.get(k, []) + v if k in ("events", "llm_calls") else v
+                if on_update:
+                    on_update(node, update)
+    except LLMConfigError:
+        raise  # a broken setup must stop the run, not be recorded invoice by invoice
+    except Exception as exc:  # safety net: one bad invoice never takes down a batch
+        log.exception("pipeline crashed on %s", path)
+        state["status"] = FinalStatus.FAILED
+        state["error"] = f"Internal error ({type(exc).__name__}: {exc}) - nothing was paid; please retry or process manually."
+        state["events"] = state["events"] + [_ev("pipeline", "crashed", error=state["error"])]
     result = build_result(state, llm, int((time.monotonic() - started) * 1000))
     _persist(settings, state, result)
     return result
