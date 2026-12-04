@@ -20,11 +20,11 @@ uv venv .venv -p 3.10 && uv pip install -p .venv -r requirements.txt   # setup
 .venv/bin/python main.py --watch DIR                                   # inbox mode
 .venv/bin/python main.py --eval [--llm claude] [--suite adversarial]   # grade vs expectations (temp ledger)
 .venv/bin/streamlit run app.py                                         # dashboard
-.venv/bin/python -m pytest -q                                          # tests (99, offline, ~10s)
+.venv/bin/python -m pytest -q                                          # tests (100, offline, ~10s)
 ```
 `.env` in the repo root is loaded at import (`config.load_dotenv`; real env vars win; gitignored). Tests strip LLM keys via an autouse fixture in `conftest.py`, so they never hit the API.
 LLM provider is auto-detected: `ANTHROPIC_API_KEY` → Claude (`claude-opus-5-5`, override with
-`CLAUDE_MODEL`), else `XAI_API_KEY` → Grok, else offline. Env overrides for paths:
+`CLAUDE_MODEL`), else `XAI_API_KEY` → Grok (`grok-4.7`, override with `GROK_MODEL`; xAI's error body is surfaced via `grok._error_detail`), else offline. Env overrides for paths:
 `INVOICE_DB_PATH`, `INVOICE_RUNS_DIR`, `INVOICE_LOG_PATH` (use a scratch DB when experimenting
 so you don't pollute `data/acme.db`). `INVOICE_AS_OF=YYYY-MM-DD` pins "today" for payment
 scheduling (tests/eval pin 2026-12-03 via `expectations.EVAL_AS_OF`).

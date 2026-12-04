@@ -26,6 +26,8 @@ def load_dotenv(path: Path = PROJECT_ROOT / ".env") -> list[str]:
         key, value = key.strip(), value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
             value = value[1:-1]
+        elif value.startswith("#"):
+            value = ""  # `KEY=   # comment` means empty, not "# comment"
         elif " #" in value:
             value = value.split(" #", 1)[0].rstrip()
         if key and value and key not in os.environ:
@@ -79,7 +81,7 @@ class Settings:
     # "auto" picks claude if ANTHROPIC_API_KEY is set, grok if XAI_API_KEY is set, else offline.
     llm_provider: str = field(default_factory=lambda: os.getenv("LLM_PROVIDER", "auto"))
     claude_model: str = field(default_factory=lambda: os.getenv("CLAUDE_MODEL", "claude-opus-5-5"))
-    grok_model: str = field(default_factory=lambda: os.getenv("GROK_MODEL", "grok-3"))
+    grok_model: str = field(default_factory=lambda: os.getenv("GROK_MODEL", "grok-4.7"))
     max_extraction_attempts: int = 3
     # "Today" for payment scheduling. Pin it (INVOICE_AS_OF=2026-12-03) for reproducible demos/tests.
     as_of: Optional[date] = field(default_factory=lambda: date.fromisoformat(os.environ["INVOICE_AS_OF"]) if os.getenv("INVOICE_AS_OF") else None)

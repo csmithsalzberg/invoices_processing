@@ -209,9 +209,9 @@ def test_dotenv_loader_respects_real_env(tmp_path, monkeypatch):
     from invoice_agent.config import load_dotenv
 
     f = tmp_path / ".env"
-    f.write_text('# comment\nexport FOO_A="quoted value"\nFOO_B=plain # trailing comment\nFOO_C=from_file\nFOO_EMPTY=\n')
+    f.write_text('# comment\nexport FOO_A="quoted value"\nFOO_B=plain # trailing comment\nFOO_C=from_file\nFOO_EMPTY=\nFOO_COMMENT=    # just a comment\n')
     monkeypatch.setenv("FOO_C", "from_env")
-    for k in ("FOO_A", "FOO_B", "FOO_EMPTY"):
+    for k in ("FOO_A", "FOO_B", "FOO_EMPTY", "FOO_COMMENT"):
         monkeypatch.delenv(k, raising=False)
     assert sorted(load_dotenv(f)) == ["FOO_A", "FOO_B"]
     assert os.environ["FOO_A"] == "quoted value" and os.environ["FOO_B"] == "plain" and os.environ["FOO_C"] == "from_env"

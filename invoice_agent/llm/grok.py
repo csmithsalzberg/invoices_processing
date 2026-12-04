@@ -20,10 +20,21 @@ from .base import LLMConfigError, LLMError, LLMResult, T, Tool, ToolCall
 MAX_TOOL_TURNS = 8
 
 
+def _error_detail(exc: Exception) -> str:
+    """xAI puts the reason in the body (sometimes as a bare string), which the
+    OpenAI SDK's str() drops - surface it so the user knows what to fix."""
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        body = (body.get("error") or {}).get("message") if isinstance(body.get("error"), dict) else body.get("error")
+    status = getattr(exc, "status_code", None)
+    text = str(body) if body else str(exc)
+    return f"({status}) {text}" if status else text
+
+
 class GrokClient:
     provider = "grok"
 
-    def __init__(self, model: str = "grok-3"):
+    def __init__(self, model: str = "grok-4.7"):
         try:
             from openai import OpenAI  # imported lazily: optional dependency
         except ImportError as exc:  # pragma: no cover
@@ -62,9 +73,10 @@ class GrokClient:
             try:
                 resp = self._client.chat.completions.create(messages=messages, **kwargs)
             except Exception as exc:
+                detail = _error_detail(exc)
                 if type(exc).__name__ in ("AuthenticationError", "PermissionDeniedError", "NotFoundError", "BadRequestError"):
-                    raise LLMConfigError(f"xAI rejected the request: {exc}. Check XAI_API_KEY and GROK_MODEL.") from exc
-                raise LLMError(f"Grok API error: {exc}") from exc
+                    raise LLMConfigError(f"xAI rejected the request: {detail}. Check XAI_API_KEY and GROK_MODEL.") from exc
+                raise LLMError(f"Grok API error: {detail}") from exc
             if resp.usage:
                 in_tok += resp.usage.prompt_tokens or 0
                 out_tok += resp.usage.completion_tokens or 0

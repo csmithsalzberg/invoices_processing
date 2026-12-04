@@ -24,7 +24,7 @@ interface.
 **1. Install and check everything passes (no API key needed, ~1 minute)**
 ```bash
 uv venv .venv -p 3.10 && uv pip install -p .venv -r requirements.txt   # or: python -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m pytest -q          # expect: 99 passed
+.venv/bin/python -m pytest -q          # expect: 100 passed
 .venv/bin/python main.py --eval        # expect: samples 20/20, adversarial 10/10
 ```
 `--eval` processes all 30 bundled invoices in a throwaway ledger and grades each against the
@@ -242,7 +242,7 @@ review round (draft → critique) and the outcome. A batch prints one line per i
 ## Testing
 
 ```bash
-python -m pytest -q      # 99 tests, offline, ~10 s
+python -m pytest -q      # 100 tests, offline, ~10 s
 ```
 - `test_golden.py`: end-to-end outcome for all 30 bundled files (case samples and adversarial
   set), exactly one payment per paid invoice, audit trail persisted, vendor emails withheld for
@@ -262,7 +262,7 @@ python -m pytest -q      # 99 tests, offline, ~10 s
 - `test_payment_review.py`: payment idempotency, the human-review flow, missing files.
 
 ### Honest status
-- **Fully verified:** the offline pipeline (all 30 invoices, 99 tests), the CLI, and the dashboard
+- **Fully verified:** the offline pipeline (all 30 invoices, 100 tests), the CLI, and the dashboard
   (a scripted walkthrough of both batches, approve/reject and run drill-downs; file upload isn't
   covered because Streamlit's test harness can't drive it).
 - **Verified against the live API:** authentication and error handling only. A real key was
@@ -273,7 +273,10 @@ python -m pytest -q      # 99 tests, offline, ~10 s
   clear error on the first call rather than wrong results. Claude may also make different
   *judgment* calls from the offline heuristics on borderline invoices (e.g. INV-1010's rush
   premium); the eval report would show those as mismatches to review, not crashes.
-- **Grok** goes through xAI's OpenAI-compatible endpoint and hasn't been run against the live API.
+- **Grok** (set only `XAI_API_KEY`; auto-detected when no Anthropic key is present) goes through xAI's
+  OpenAI-compatible endpoint with `grok-4.7` by default (`GROK_MODEL` to override). Verified live up to
+  authentication: a bad key reaches xAI and stops with xAI's own error message. A full run with a funded
+  key hasn't been done.
 
 ## Project layout
 
@@ -294,7 +297,7 @@ invoice_agent/
   notify.py              vendor correction-email agent
   expectations.py        acceptance spec shared by tests and the eval harness
   evaluate.py            eval harness (python main.py --eval)
-tests/                   99 offline tests incl. golden acceptance suite
+tests/                   100 offline tests incl. golden acceptance suite
 data/invoices/           sample invoices from the case
 data/invoices_extra/     adversarial invoices added for the expanded controls
 ```

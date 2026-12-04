@@ -110,3 +110,25 @@ def test_no_credits_gives_a_billing_hint():
     llm = ClaudeClient(client=NS(beta=NS(messages=Raising())))
     with pytest.raises(LLMConfigError, match="no credits"):
         llm.structured(system="s", prompt="p", schema=RiskAssessment)
+
+
+def test_grok_surfaces_xai_error_body():
+    """xAI returns the reason as a bare string body; it must reach the user."""
+    import httpx
+    import openai
+
+    from invoice_agent.llm.base import LLMConfigError
+    from invoice_agent.llm.grok import GrokClient
+
+    req = httpx.Request("POST", "https://api.x.ai/v1/chat/completions")
+    err = openai.BadRequestError("Error code: 400", response=httpx.Response(400, request=req), body="Incorrect API key provided.")
+
+    class Raising:
+        def create(self, **kw):
+            raise err
+
+    llm = GrokClient.__new__(GrokClient)
+    llm.model = "grok-4.7"
+    llm._client = NS(chat=NS(completions=Raising()))
+    with pytest.raises(LLMConfigError, match="Incorrect API key"):
+        llm.structured(system="s", prompt="p", schema=RiskAssessment)
