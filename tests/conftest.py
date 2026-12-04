@@ -15,6 +15,14 @@ ROOT = Path(__file__).resolve().parent.parent
 INVOICES = ROOT / "data" / "invoices"
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_llm_env(monkeypatch):
+    """Unit tests never call a real LLM, even when .env holds an API key."""
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "XAI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LLM_PROVIDER", "offline")
+
+
 @pytest.fixture
 def settings(tmp_path) -> Settings:
     s = dataclasses.replace(

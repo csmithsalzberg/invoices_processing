@@ -92,3 +92,21 @@ def test_rate_limit_is_a_recoverable_llm_error():
     llm = ClaudeClient(client=NS(beta=NS(messages=Raising())))
     with pytest.raises(LLMError, match="429"):
         llm.structured(system="s", prompt="p", schema=RiskAssessment)
+
+
+def test_no_credits_gives_a_billing_hint():
+    import anthropic
+    import httpx
+
+    from invoice_agent.llm.base import LLMConfigError
+
+    req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    err = anthropic.BadRequestError("Your credit balance is too low to access the Anthropic API.", response=httpx.Response(400, request=req), body=None)
+
+    class Raising:
+        def create(self, **kw):
+            raise err
+
+    llm = ClaudeClient(client=NS(beta=NS(messages=Raising())))
+    with pytest.raises(LLMConfigError, match="no credits"):
+        llm.structured(system="s", prompt="p", schema=RiskAssessment)

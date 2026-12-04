@@ -11,6 +11,32 @@ from typing import Optional
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
+def load_dotenv(path: Path = PROJECT_ROOT / ".env") -> list[str]:
+    """Load KEY=VALUE lines from .env into os.environ (no dependency needed).
+    Variables already set in the real environment win. Returns the names
+    loaded - never the values, which may be secrets."""
+    if not path.is_file():
+        return []
+    loaded = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.removeprefix("export ").partition("=")
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        if key and value and key not in os.environ:
+            os.environ[key] = value
+            loaded.append(key)
+    return loaded
+
+
+load_dotenv()
+
+
 @dataclass(frozen=True)
 class ApprovalPolicy:
     """Business rules for the approval stage. Also rendered verbatim into the

@@ -20,8 +20,9 @@ uv venv .venv -p 3.10 && uv pip install -p .venv -r requirements.txt   # setup
 .venv/bin/python main.py --watch DIR                                   # inbox mode
 .venv/bin/python main.py --eval [--llm claude] [--suite adversarial]   # grade vs expectations (temp ledger)
 .venv/bin/streamlit run app.py                                         # dashboard
-.venv/bin/python -m pytest -q                                          # tests (87, offline, ~10s)
+.venv/bin/python -m pytest -q                                          # tests (99, offline, ~10s)
 ```
+`.env` in the repo root is loaded at import (`config.load_dotenv`; real env vars win; gitignored). Tests strip LLM keys via an autouse fixture in `conftest.py`, so they never hit the API.
 LLM provider is auto-detected: `ANTHROPIC_API_KEY` → Claude (`claude-opus-5-5`, override with
 `CLAUDE_MODEL`), else `XAI_API_KEY` → Grok, else offline. Env overrides for paths:
 `INVOICE_DB_PATH`, `INVOICE_RUNS_DIR`, `INVOICE_LOG_PATH` (use a scratch DB when experimenting
@@ -79,6 +80,7 @@ export ANTHROPIC_API_KEY=...
 .venv/bin/python main.py --eval --llm claude                       # both suites (~30 invoices, ~70 LLM calls)
 INVOICE_AS_OF=2026-12-03 .venv/bin/python main.py --invoice_path=data/invoices/invoice_1012.pdf --llm claude --reset-db
 ```
+If it aborts with "account has no credits", the key is valid but billing needs topping up (console.anthropic.com → Plans & Billing).
 Check: pass count vs the 30/30 offline baseline, `heuristic fallback(s)` should be 0, review rounds/tool calls appear in single-invoice output. Mismatches on judgment calls (e.g. 1010 rush premium, fraud screen rating a clean invoice "medium") are prompt-tuning items, not bugs - decide per case whether to adjust prompts or expectations.
 
 ## Status / known gaps

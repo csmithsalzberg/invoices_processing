@@ -12,11 +12,57 @@ streamlit run app.py                                                  # dashboar
 python main.py --eval                                                 # grade against 30 expected outcomes
 ```
 
-Runs fully offline out of the box. Set `ANTHROPIC_API_KEY` to put Claude in the loop. The case
-brief names Grok, but no xAI key was available, so Claude is the main engine and Grok
-(`XAI_API_KEY`) is supported through the same interface.
+Runs fully offline out of the box. Set `ANTHROPIC_API_KEY` (in the environment or in a `.env`
+file, see `.env.example`) to put Claude in the loop. The case brief names Grok, but no xAI key was
+available, so Claude is the main engine and Grok (`XAI_API_KEY`) is supported through the same
+interface.
 
 ---
+
+## For reviewers: verify in 5 minutes
+
+**1. Install and check everything passes (no API key needed, ~1 minute)**
+```bash
+uv venv .venv -p 3.10 && uv pip install -p .venv -r requirements.txt   # or: python -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python -m pytest -q          # expect: 99 passed
+.venv/bin/python main.py --eval        # expect: samples 20/20, adversarial 10/10
+```
+`--eval` processes all 30 bundled invoices in a throwaway ledger and grades each against the
+acceptance spec in [`invoice_agent/expectations.py`](invoice_agent/expectations.py) (expected status
+plus the finding codes that must be raised). It doesn't touch `data/acme.db`.
+
+**2. See it work**
+```bash
+.venv/bin/python main.py --invoice_path=data/invoices --reset-db                  # batch: one line per invoice + KPIs
+.venv/bin/python main.py --invoice_path=data/invoices/invoice_1013.json           # one invoice, every stage explained
+.venv/bin/python main.py --review                                                 # the human-review queue
+.venv/bin/streamlit run app.py                                                    # dashboard
+```
+
+**3. With an Anthropic API key (optional)**
+```bash
+export ANTHROPIC_API_KEY=...                                        # or put it in .env
+.venv/bin/python main.py --eval --llm claude --suite adversarial    # 10 invoices, cheapest check
+.venv/bin/python main.py --eval --llm claude                        # all 30
+```
+The report shows the pass rate, tokens used and the number of heuristic fallbacks (should be 0).
+A bad key, an unknown model or an unfunded account stops the run with a clear message instead of
+silently falling back to offline logic. See [Honest status](#honest-status) for what has and hasn't
+been run live.
+
+**Where to look, by evaluation criterion**
+
+| Criterion | Start here |
+|---|---|
+| Functionality | `--eval` above; [results table](#results-on-the-sample-set); [`tests/test_golden.py`](tests/test_golden.py) |
+| Code quality | [`graph.py`](invoice_agent/graph.py) (the whole workflow on one page); pure checks in [`validation/checks.py`](invoice_agent/validation/checks.py) (`CHECKS` list); error taxonomy in [`llm/base.py`](invoice_agent/llm/base.py); structured audit events in `runs/` and `logs/` |
+| Agentic sophistication | Extraction self-correction loop ([`ingestion/extractor.py`](invoice_agent/ingestion/extractor.py)); VP drafter with tools ⇄ auditor critic, up to 3 rounds ([`approval/reviewer.py`](invoice_agent/approval/reviewer.py)); LLM fraud analyst ([`validation/fraud.py`](invoice_agent/validation/fraud.py)); vendor-email agent ([`notify.py`](invoice_agent/notify.py)); guardrails that only tighten ([`approval/policy.py`](invoice_agent/approval/policy.py)) |
+| Shipping mindset | [Key decisions & trade-offs](#key-decisions--trade-offs), including what was cut; offline mode means it runs anywhere |
+| Presentation | [Why it matters](#why-it-matters) |
+| Above & beyond | [Above & beyond](#above--beyond): 9 extra AP controls, payment scheduling, vendor emails, a 10-invoice adversarial suite |
+| UI/UX | `streamlit run app.py`, and the rich CLI output for a single invoice |
+
+[`CLAUDE.md`](CLAUDE.md) is the maintainer guide: design rules, how to add a check / agent / provider.
 
 ## Why it matters
 
@@ -196,7 +242,7 @@ review round (draft → critique) and the outcome. A batch prints one line per i
 ## Testing
 
 ```bash
-python -m pytest -q      # 97 tests, offline, ~10 s
+python -m pytest -q      # 99 tests, offline, ~10 s
 ```
 - `test_golden.py`: end-to-end outcome for all 30 bundled files (case samples and adversarial
   set), exactly one payment per paid invoice, audit trail persisted, vendor emails withheld for
@@ -212,12 +258,22 @@ python -m pytest -q      # 97 tests, offline, ~10 s
   no consensus, the high-risk guardrail, graceful degradation during an LLM outage, and auto-reject
   never calling the LLM.
 - `test_claude_adapter.py`: the Claude adapter against a stubbed SDK (tool loop, structured output,
-  refusal, invalid JSON).
+  refusal, invalid JSON, and which API errors fall back vs. abort the run).
 - `test_payment_review.py`: payment idempotency, the human-review flow, missing files.
 
-**Honest status:** the Claude integration is exercised through stubbed-SDK and scripted-LLM tests,
-but it hasn't been run against the live API yet (no key during development). The Grok adapter
-hasn't been run against the live xAI API either.
+### Honest status
+- **Fully verified:** the offline pipeline (all 30 invoices, 99 tests), the CLI, and the dashboard
+  (a scripted walkthrough of both batches, approve/reject and run drill-downs; file upload isn't
+  covered because Streamlit's test harness can't drive it).
+- **Verified against the live API:** authentication and error handling only. A real key was
+  accepted, and an unfunded account produced the intended clear abort, not a silent fallback.
+- **Not yet run live:** a full Claude pass over the invoices, because the development account had
+  no API credits. The Claude adapter is covered by stubbed-SDK tests, and every request parameter is
+  checked against the installed SDK (`anthropic` 2.16), so the expected failure mode, if any, is a
+  clear error on the first call rather than wrong results. Claude may also make different
+  *judgment* calls from the offline heuristics on borderline invoices (e.g. INV-1010's rush
+  premium); the eval report would show those as mismatches to review, not crashes.
+- **Grok** goes through xAI's OpenAI-compatible endpoint and hasn't been run against the live API.
 
 ## Project layout
 
@@ -238,7 +294,7 @@ invoice_agent/
   notify.py              vendor correction-email agent
   expectations.py        acceptance spec shared by tests and the eval harness
   evaluate.py            eval harness (python main.py --eval)
-tests/                   97 offline tests incl. golden acceptance suite
+tests/                   99 offline tests incl. golden acceptance suite
 data/invoices/           sample invoices from the case
 data/invoices_extra/     adversarial invoices added for the expanded controls
 ```

@@ -23,6 +23,20 @@ MAX_TOOL_TURNS = 8
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
+def _config_hint(exc: "anthropic.APIStatusError") -> str:
+    """Turn a non-retryable API rejection into an actionable message."""
+    msg = str(exc.message)
+    if "credit balance" in msg.lower():
+        hint = "The API key works but the Anthropic account has no credits - add credits under Plans & Billing at console.anthropic.com."
+    elif exc.status_code in (401, 403):
+        hint = "Check ANTHROPIC_API_KEY (invalid key or no access)."
+    elif exc.status_code == 404:
+        hint = "Check CLAUDE_MODEL (unknown model id)."
+    else:
+        hint = "Check ANTHROPIC_API_KEY and CLAUDE_MODEL."
+    return f"Claude rejected the request ({exc.status_code}): {msg}. {hint}"
+
+
 class ClaudeClient:
     provider = "claude"
 
@@ -75,7 +89,7 @@ class ClaudeClient:
             try:
                 response = self._client.beta.messages.create(messages=messages, **params)
             except (anthropic.AuthenticationError, anthropic.PermissionDeniedError, anthropic.NotFoundError, anthropic.BadRequestError) as exc:
-                raise LLMConfigError(f"Claude rejected the request ({exc.status_code}): {exc.message}. Check ANTHROPIC_API_KEY and CLAUDE_MODEL.") from exc
+                raise LLMConfigError(_config_hint(exc)) from exc
             except TypeError as exc:  # raised by the SDK when no credentials can be resolved
                 if "authentication" in str(exc).lower():
                     raise LLMConfigError("No Anthropic credentials found. Set ANTHROPIC_API_KEY (or use --llm offline).") from exc
